@@ -2831,7 +2831,8 @@
     const cleaned = text.replace(/\n+/g, " ").replace(/==[^=]+==/g, " ");
     const protectedText = cleaned
       .replace(/(\b\d+)\.\s+/g, "$1§DOT§ ")
-      .replace(/\b(z\.\s*B|u\.\s*a|d\.\s*h|bzw|ca|Nr|Dr|Prof|usw|etc|S|Jh|Chr|v\.\s*Chr|n\.\s*Chr|St|Mr|Mrs|Ms|Inc|e\.\s*g|i\.\s*e)\.\s+/gi, "$1§DOT§ ");
+      .replace(/\b(z\.\s*B|u\.\s*a|u\.\s*v\.\s*m|d\.\s*h|v\.\s*a|i\.\s*d\.\s*R|o\.\s*ä|bzw|bspw|ca|Nr|Dr|Prof|usw|etc|S|Jh|Chr|v\.\s*Chr|n\.\s*Chr|St|Mr|Mrs|Ms|Inc|e\.\s*g|i\.\s*e|engl|lat|frz|griech|ital|span|dt|altgr|arab|russ|jap|chin|sog|vgl|Abb|Mio|Mrd|Hrsg|Bd|Abs|ggf|evtl|inkl|exkl|max|min|vgl|bzgl|urspr|ehem|jr|sr)\.\s+/gi, "$1§DOT§ ")
+      .replace(/\b([A-ZÄÖÜ])\.\s+/g, "$1§DOT§ ");
     return protectedText
       .split(/(?<=[.!?])\s+(?=[A-ZÄÖÜ„"'(])/)
       .map(s => s.replace(/§DOT§/g, ".").replace(/\s+/g, " ").trim());
@@ -2916,6 +2917,20 @@
     return out;
   }
 
+  function hasBalancedSyntax(s) {
+    let depth = 0;
+    for (const ch of s) {
+      if (ch === "(") depth += 1;
+      else if (ch === ")") { depth -= 1; if (depth < 0) return false; }
+    }
+    if (depth !== 0) return false;
+    const openQuotes = (s.match(/„/g) || []).length;
+    const closeQuotes = (s.match(/“/g) || []).length;
+    if (openQuotes !== closeQuotes) return false;
+    if (/\b(engl|lat|frz|griech|ital|span|dt|bzw|ca|usw|etc|vgl|sog|z\.\s*B|u\.\s*a|d\.\s*h)\.$/i.test(s)) return false;
+    return true;
+  }
+
   function extractRawSentences(text, allowYears = false) {
     return splitIntoSentences(text).filter(s =>
       s.length >= 55 &&
@@ -2926,6 +2941,9 @@
       !s.includes("|") &&
       !s.includes("ISBN") &&
       !s.includes("http") &&
+      !s.includes("...") &&
+      !s.includes("…") &&
+      hasBalancedSyntax(s) &&
       (allowYears || !/\b\d{4}\b/.test(s))
     );
   }
@@ -3118,6 +3136,27 @@
     }
   }
 
+  function getSignificantTokens(text) {
+    return new Set(
+      text.toLowerCase()
+        .replace(/[^a-zäöüß0-9\s]/g, " ")
+        .split(/\s+/)
+        .filter(w => w.length >= 5 && !STOP_WORDS.has(w) && !GENERIC_WORDS.has(w) && w !== "dieses" && w !== "thema" && w !== "diesem" && w !== "topic")
+    );
+  }
+
+  function isTooSimilar(a, b) {
+    if (a === b) return true;
+    const tokA = getSignificantTokens(a);
+    const tokB = getSignificantTokens(b);
+    if (tokA.size === 0 || tokB.size === 0) return false;
+    let overlap = 0;
+    for (const tok of tokA) if (tokB.has(tok)) overlap += 1;
+    const ratio = overlap / Math.min(tokA.size, tokB.size);
+    // Reject options that share >= 45% of their key terms (prevents duplicate Kuipergürtelobjekte/KBO options!)
+    return overlap >= 3 || ratio >= 0.45;
+  }
+
   function buildFactQuestion(rawSentence, articleTitle, relatedBundle, qDiff, t) {
     const correct = maskTitleSmart(rawSentence, articleTitle, t.thisTopic);
     const hasTag = correct.toLowerCase().includes(t.thisTopic.toLowerCase());
@@ -3126,10 +3165,12 @@
       const m = maskTitleSmart(item.raw, item.title, t.thisTopic);
       return { text: m, hasTag: m.toLowerCase().includes(t.thisTopic.toLowerCase()) };
     });
-    candidates.sort((a, b) => (a.hasTag === hasTag ? -1 : 1) - (b.hasTag === hasTag ? -1 : 1));
+    candidates.sort((a, b) => (b.hasTag === hasTag ? 1 : 0) - (a.hasTag === hasTag ? 1 : 0));
     const wrongs = [];
     for (const c of candidates) {
-      if (c.text !== correct && !wrongs.includes(c.text)) wrongs.push(c.text);
+      if (!isTooSimilar(c.text, correct) && wrongs.every(w => !isTooSimilar(c.text, w))) {
+        wrongs.push(c.text);
+      }
       if (wrongs.length === 3) break;
     }
     if (wrongs.length < 3) return null;
